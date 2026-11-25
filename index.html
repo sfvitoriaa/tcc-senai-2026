@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MOTORGUARD | Monitoramento Remoto IIoT</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+
+    <!-- CABEÇALHO SUPERIOR (largura total) -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-icon">
+          <i data-lucide="thermometer"></i>
+        </div>
+        <div>
+          <h1>MONITORAMENTO REMOTO</h1>
+          <p>Sistema de Temperatura - Motor Industrial</p>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="conn-indicator" id="topbar-conn">
+          <i data-lucide="wifi" id="topbar-conn-icon"></i>
+          <span id="topbar-conn-text">Conectado</span>
+        </div>
+        <div class="clock-box">
+          <i data-lucide="clock"></i>
+          <div>
+            <strong id="relogio-hora">--:--:--</strong>
+            <span id="relogio-data">--/--/----</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <!-- BARRA LATERAL -->
+      <aside class="sidebar">
+        <nav class="nav-menu">
+          <button class="nav-item active" data-tab="dashboard" onclick="mudarAba('dashboard', this)">
+            <i data-lucide="home"></i> Dashboard
+          </button>
+          <button class="nav-item" data-tab="grafico" onclick="mudarAba('grafico', this)">
+            <i data-lucide="bar-chart-2"></i> Gráfico
+          </button>
+          <button class="nav-item" data-tab="historico" onclick="mudarAba('historico', this)">
+            <i data-lucide="history"></i> Histórico
+          </button>
+          <button class="nav-item" data-tab="alertas" onclick="mudarAba('alertas', this)">
+            <i data-lucide="bell"></i> Alertas
+            <span class="nav-badge" id="badge-alertas" style="display:none;">0</span>
+          </button>
+          <button class="nav-item" data-tab="configuracoes" onclick="mudarAba('configuracoes', this)">
+            <i data-lucide="settings"></i> Configurações
+          </button>
+          <button class="nav-item" data-tab="sobre" onclick="mudarAba('sobre', this)">
+            <i data-lucide="info"></i> Sobre
+          </button>
+        </nav>
+
+        <!-- CARD DO MOTOR -->
+        <div class="motor-card">
+          <h3>MOTOR 01</h3>
+          <div class="motor-visual">
+            <svg viewBox="0 0 120 80" class="motor-svg">
+              <rect x="25" y="18" width="60" height="44" rx="4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="2"/>
+              <line x1="33" y1="24" x2="77" y2="24" stroke="#93c5fd" stroke-width="2"/>
+              <line x1="33" y1="32" x2="77" y2="32" stroke="#93c5fd" stroke-width="2"/>
+              <line x1="33" y1="40" x2="77" y2="40" stroke="#93c5fd" stroke-width="2"/>
+              <line x1="33" y1="48" x2="77" y2="48" stroke="#93c5fd" stroke-width="2"/>
+              <line x1="33" y1="56" x2="77" y2="56" stroke="#93c5fd" stroke-width="2"/>
+              <rect x="15" y="24" width="10" height="32" rx="2" fill="#2563eb"/>
+              <rect x="85" y="34" width="18" height="12" rx="1" fill="#94a3b8"/>
+              <rect x="42" y="8" width="24" height="10" rx="2" fill="#3b82f6"/>
+              <polygon points="30,62 24,70 40,70" fill="#1e40af"/>
+              <polygon points="80,62 86,70 70,70" fill="#1e40af"/>
+            </svg>
+          </div>
+          <div class="motor-status">
+            <span class="dot-online" id="sidebar-dot"></span>
+            <span id="sidebar-conn-text">Online</span>
+          </div>
+          <span class="motor-id">ID: MOTOR_01 (65 kW)</span>
+        </div>
+      </aside>
+
+      <!-- ÁREA PRINCIPAL -->
+      <div class="main-wrapper">
+        <div class="page-head">
+          <h2 id="page-title">DASHBOARD</h2>
+          <p id="page-subtitle">Visão geral em tempo real do motor</p>
+        </div>
+
+        <main class="content">
+
+          <!-- ===================== ABA: DASHBOARD ===================== -->
+          <div class="tab-section active" id="tab-dashboard">
+            <section class="kpi-grid">
+              <div class="card kpi-card">
+                <span class="card-label">TEMPERATURA ATUAL</span>
+                <div class="kpi-body">
+                  <div class="icon-circle blue">
+                    <i data-lucide="thermometer"></i>
+                  </div>
+                  <div>
+                    <div class="kpi-value blue-text">
+                      <span id="temp-atual">--.-</span> <small>°C</small>
+                    </div>
+                    <span class="kpi-meta"><span class="mini-dot"></span> Atualizado agora</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card kpi-card">
+                <span class="card-label">STATUS DO MOTOR</span>
+                <div class="kpi-body">
+                  <div class="icon-circle green" id="status-icon-bg">
+                    <i data-lucide="check"></i>
+                  </div>
+                  <div>
+                    <div class="kpi-status green-text" id="status-motor-texto">NORMAL</div>
+                    <span class="kpi-meta" id="status-motor-desc">Operação segura</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card kpi-card">
+                <span class="card-label">COOLER</span>
+                <div class="kpi-body">
+                  <div class="icon-circle blue" id="cooler-circle">
+                    <i data-lucide="fan"></i>
+                  </div>
+                  <div>
+                    <div class="kpi-status neutral-text" id="cooler-texto">DESLIGADO</div>
+                    <span class="kpi-meta" id="cooler-desc">Sistema em repouso</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card kpi-card">
+                <span class="card-label">NÍVEL DE TEMPERATURA</span>
+                <div class="nivel-wrapper">
+                  <div class="nivel-titulo green-text" id="nivel-texto">NORMAL</div>
+                  <div class="barra-segmentada">
+                    <div class="seg seg-verde"></div>
+                    <div class="seg seg-amarelo"></div>
+                    <div class="seg seg-laranja"></div>
+                    <div class="seg seg-vermelho"></div>
+                    <div class="ponteiro" id="ponteiro-nivel" style="left: 15%;">▲</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="mid-grid">
+              <div class="card chart-box">
+                <div class="card-header">
+                  <h3>GRÁFICO DE TEMPERATURA (°C)</h3>
+                  <span class="pill-select">Tempo real (últimos 20 pontos)</span>
+                </div>
+                <div class="canvas-container">
+                  <canvas id="graficoTemperatura"></canvas>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h3>ÚLTIMAS LEITURAS</h3>
+                </div>
+                <ul class="leituras-lista" id="lista-leituras">
+                  <li class="vazio">Aguardando leituras...</li>
+                </ul>
+                <a href="#" class="card-link" onclick="irParaAba('historico'); return false;">
+                  Ver histórico completo →
+                </a>
+              </div>
+            </section>
+
+            <section class="bot-grid">
+              <div class="card">
+                <div class="card-header">
+                  <h3>ALERTAS</h3>
+                </div>
+                <table class="tabela-alertas">
+                  <thead>
+                    <tr>
+                      <th>NÍVEL</th>
+                      <th>MENSAGEM</th>
+                      <th>DATA/HORA</th>
+                      <th>STATUS</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-alertas-body">
+                    <tr>
+                      <td><span class="alerta-badge info">i</span></td>
+                      <td>Nenhum alerta registrado</td>
+                      <td>--/--/---- - --:--:--</td>
+                      <td><span class="status-pill ok">Normal</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+                <a href="#" class="card-link" onclick="irParaAba('alertas'); return false;">
+                  Ver todos os alertas →
+                </a>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h3>INFORMAÇÕES DO SISTEMA</h3>
+                </div>
+                <div class="sys-info-list">
+                  <div class="sys-row">
+                    <span>Uptime do sistema:</span>
+                    <strong class="blue-text" id="sys-uptime">00h 00m 00s</strong>
+                  </div>
+                  <div class="sys-row">
+                    <span>Última atualização:</span>
+                    <strong class="blue-text" id="sys-last-update">Agora</strong>
+                  </div>
+                  <div class="sys-row">
+                    <span>Setpoints (atenção / crítico):</span>
+                    <strong id="sys-setpoints-label">45°C / 65°C</strong>
+                  </div>
+                  <div class="sys-row">
+                    <span>Versão do sistema:</span>
+                    <strong>1.0.0 (TCC SENAI)</strong>
+                  </div>
+                  <div class="sys-row">
+                    <span>Conexão IIoT:</span>
+                    <strong class="green-text" id="sys-conn-status">Estável (Nuvem)</strong>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="card test-bar">
+              <div class="test-info">
+                <strong>Modo Teste Rápido (Local):</strong>
+                <span>Simule valores diretamente na tela sem precisar alterar no Firebase</span>
+              </div>
+              <div class="test-buttons">
+                <button class="btn-test green" onclick="receberDadosSensor(28.5)">Normal (28.5°C)</button>
+                <button class="btn-test yellow" onclick="receberDadosSensor(48.6)">Atenção (48.6°C)</button>
+                <button class="btn-test red" onclick="receberDadosSensor(68.2)">Crítico (68.2°C)</button>
+              </div>
+            </section>
+          </div>
+
+          <!-- ===================== ABA: GRÁFICO ===================== -->
+          <div class="tab-section" id="tab-grafico">
+            <section class="kpi-grid">
+              <div class="card">
+                <span class="card-label">TEMPERATURA MÍNIMA</span>
+                <div class="kpi-value green-text" id="stat-min">-- °C</div>
+              </div>
+              <div class="card">
+                <span class="card-label">TEMPERATURA MÉDIA</span>
+                <div class="kpi-value blue-text" id="stat-med">-- °C</div>
+              </div>
+              <div class="card">
+                <span class="card-label">TEMPERATURA MÁXIMA</span>
+                <div class="kpi-value red-text" id="stat-max">-- °C</div>
+              </div>
+              <div class="card">
+                <span class="card-label">TOTAL DE LEITURAS</span>
+                <div class="kpi-value" id="stat-total">0</div>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-header">
+                <h3>ANÁLISE TÉRMICA (ÚLTIMOS 50 PONTOS)</h3>
+                <div class="header-actions">
+                  <button class="btn-action" onclick="limparGrafico()">
+                    <i data-lucide="eraser"></i> Limpar gráfico
+                  </button>
+                </div>
+              </div>
+              <div class="canvas-container-lg">
+                <canvas id="graficoExpandido"></canvas>
+              </div>
+            </section>
+          </div>
+
+          <!-- ===================== ABA: HISTÓRICO ===================== -->
+          <div class="tab-section" id="tab-historico">
+            <section class="card">
+              <div class="card-header">
+                <h3>HISTÓRICO DE LEITURAS</h3>
+                <div class="header-actions">
+                  <select class="input-dark select-filtro" id="filtro-historico" onchange="renderizarHistoricoCompleto()">
+                    <option value="TODOS">Todos os status</option>
+                    <option value="NORMAL">Normal</option>
+                    <option value="ATENCAO">Atenção</option>
+                    <option value="CRITICO">Crítico</option>
+                  </select>
+                  <button class="btn-action green" onclick="exportarCSV()">
+                    <i data-lucide="download"></i> Exportar CSV
+                  </button>
+                  <button class="btn-action" onclick="limparHistorico()">
+                    <i data-lucide="trash-2"></i> Limpar histórico
+                  </button>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="tabela-alertas">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>DATA/HORA</th>
+                      <th>TEMPERATURA</th>
+                      <th>STATUS</th>
+                      <th>COOLER</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-historico-completo"></tbody>
+                </table>
+              </div>
+              <p class="sys-note" style="margin-top:12px;">Exibindo no máximo as 100 leituras mais recentes. A exportação CSV inclui todas as leituras.</p>
+            </section>
+          </div>
+
+          <!-- ===================== ABA: ALERTAS ===================== -->
+          <div class="tab-section" id="tab-alertas">
+            <section class="card">
+              <div class="card-header">
+                <h3>ALARMES REGISTRADOS</h3>
+                <div class="header-actions">
+                  <button class="btn-action blue" onclick="reconhecerTodosAlertas()">
+                    <i data-lucide="check-check"></i> Reconhecer todos
+                  </button>
+                  <button class="btn-action" onclick="limparAlertas()">
+                    <i data-lucide="trash-2"></i> Limpar lista
+                  </button>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="tabela-alertas">
+                  <thead>
+                    <tr>
+                      <th>NÍVEL</th>
+                      <th>MENSAGEM</th>
+                      <th>TEMPERATURA</th>
+                      <th>DATA/HORA</th>
+                      <th>STATUS</th>
+                      <th>AÇÃO</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-alertas-completa"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- ===================== ABA: CONFIGURAÇÕES ===================== -->
+          <div class="tab-section" id="tab-configuracoes">
+            <section class="config-grid">
+              <div class="card">
+                <div class="card-header">
+                  <h3>SETPOINTS DE TEMPERATURA</h3>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-atencao">Temperatura de Atenção (°C)</label>
+                  <input type="number" class="input-dark" id="cfg-atencao" value="45" step="0.5" min="0" max="120" />
+                </div>
+                <div class="form-group">
+                  <label for="cfg-critica">Temperatura Crítica (°C)</label>
+                  <input type="number" class="input-dark" id="cfg-critica" value="65" step="0.5" min="0" max="120" />
+                </div>
+                <p class="sys-note">Abaixo da temperatura de Atenção o cooler fica desligado. Acima da Crítica o resfriamento vai ao máximo.</p>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h3>COMUNICAÇÃO IIoT</h3>
+                </div>
+                <div class="form-group">
+                  <label for="cfg-intervalo">Intervalo de leitura (segundos)</label>
+                  <input type="number" class="input-dark" id="cfg-intervalo" value="2" step="1" min="1" max="60" />
+                </div>
+                <div class="form-group">
+                  <label>Servidor de dados</label>
+                  <input type="text" class="input-dark" value="Firebase Realtime Database" disabled />
+                </div>
+                <p class="sys-note">Define de quanto em quanto tempo o painel consulta a nuvem.</p>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="header-actions">
+                <button class="btn-action blue" onclick="salvarConfiguracoes()">
+                  <i data-lucide="save"></i> Salvar parâmetros
+                </button>
+                <button class="btn-action" onclick="restaurarPadrao()">
+                  <i data-lucide="rotate-ccw"></i> Restaurar padrão
+                </button>
+                <span class="feedback-msg" id="cfg-feedback"></span>
+              </div>
+            </section>
+          </div>
+
+          <!-- ===================== ABA: SOBRE ===================== -->
+          <div class="tab-section" id="tab-sobre">
+            <section class="card about-card">
+              <h3>MOTORGUARD — Monitoramento Remoto IIoT</h3>
+              <p class="about-desc">
+                Projeto de TCC do SENAI para monitoramento remoto da temperatura de um motor industrial.
+                Um sensor envia as leituras para a nuvem (Firebase) e este painel exibe os dados em tempo real,
+                aciona o status de atenção ou crítico, registra alertas e mantém o histórico das leituras.
+              </p>
+              <div class="about-grid">
+                <div class="about-box">
+                  <h4>FUNCIONALIDADES</h4>
+                  <ul>
+                    <li>Leitura de temperatura em tempo real</li>
+                    <li>Status do motor e controle do cooler</li>
+                    <li>Alertas com reconhecimento</li>
+                    <li>Histórico com filtro e exportação CSV</li>
+                  </ul>
+                </div>
+                <div class="about-box">
+                  <h4>TECNOLOGIAS</h4>
+                  <ul>
+                    <li>HTML, CSS e JavaScript</li>
+                    <li>Firebase Realtime Database</li>
+                    <li>Chart.js (gráficos)</li>
+                    <li>Lucide (ícones)</li>
+                  </ul>
+                </div>
+                <div class="about-box">
+                  <h4>PROJETO</h4>
+                  <ul>
+                    <li>Versão: 1.0.0</li>
+                    <li>Motor: MOTOR_01 (65 kW)</li>
+                    <li>Instituição: SENAI</li>
+                    <li>Tipo: Trabalho de Conclusão de Curso</li>
+                  </ul>
+                </div>
+              </div>
+            </section>
+          </div>
+
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
