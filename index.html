@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MOTORGUARD | Monitoramento Remoto IIoT</title>
+  <title>MOTORGUARD | Simulador de Monitoramento</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -24,9 +24,12 @@
       </div>
 
       <div class="topbar-right">
-        <div class="conn-indicator" id="topbar-conn">
-          <i data-lucide="wifi" id="topbar-conn-icon"></i>
-          <span id="topbar-conn-text">Conectado</span>
+        <button class="btn-icon" id="btn-som" onclick="alternarSom()" title="Som do buzzer">
+          <i data-lucide="volume-2"></i>
+        </button>
+        <div class="demo-badge" title="Os dados vêm do sensor simulado, sem conexão com a internet">
+          <i data-lucide="cpu"></i>
+          <span>Modo Demonstração</span>
         </div>
         <div class="clock-box">
           <i data-lucide="clock"></i>
@@ -44,6 +47,9 @@
         <nav class="nav-menu">
           <button class="nav-item active" data-tab="dashboard" onclick="mudarAba('dashboard', this)">
             <i data-lucide="home"></i> Dashboard
+          </button>
+          <button class="nav-item" data-tab="simulador" onclick="mudarAba('simulador', this)">
+            <i data-lucide="sliders-horizontal"></i> Simulador
           </button>
           <button class="nav-item" data-tab="grafico" onclick="mudarAba('grafico', this)">
             <i data-lucide="bar-chart-2"></i> Gráfico
@@ -81,9 +87,9 @@
               <polygon points="80,62 86,70 70,70" fill="#1e40af"/>
             </svg>
           </div>
-          <div class="motor-status">
+          <div class="motor-status" id="sidebar-motor-status" data-estado="NORMAL">
             <span class="dot-online" id="sidebar-dot"></span>
-            <span id="sidebar-conn-text">Online</span>
+            <span id="sidebar-motor-texto">Em operação</span>
           </div>
           <span class="motor-id">ID: MOTOR_01 (65 kW)</span>
         </div>
@@ -124,7 +130,7 @@
                   </div>
                   <div>
                     <div class="kpi-status green-text" id="status-motor-texto">NORMAL</div>
-                    <span class="kpi-meta" id="status-motor-desc">Operação segura</span>
+                    <span class="kpi-meta" id="status-motor-desc">Motor em operação</span>
                   </div>
                 </div>
               </div>
@@ -161,7 +167,13 @@
               <div class="card chart-box">
                 <div class="card-header">
                   <h3>GRÁFICO DE TEMPERATURA (°C)</h3>
-                  <span class="pill-select">Tempo real (últimos 20 pontos)</span>
+                  <select class="input-dark select-filtro" onchange="mudarPeriodo('dash', this.value)">
+                    <option value="5" selected>Últimos 5 minutos</option>
+                    <option value="15">Últimos 15 minutos</option>
+                    <option value="30">Últimos 30 minutos</option>
+                    <option value="60">Última hora</option>
+                    <option value="0">Tudo</option>
+                  </select>
                 </div>
                 <div class="canvas-container">
                   <canvas id="graficoTemperatura"></canvas>
@@ -195,14 +207,7 @@
                       <th>STATUS</th>
                     </tr>
                   </thead>
-                  <tbody id="tabela-alertas-body">
-                    <tr>
-                      <td><span class="alerta-badge info">i</span></td>
-                      <td>Nenhum alerta registrado</td>
-                      <td>--/--/---- - --:--:--</td>
-                      <td><span class="status-pill ok">Normal</span></td>
-                    </tr>
-                  </tbody>
+                  <tbody id="tabela-alertas-body"></tbody>
                 </table>
                 <a href="#" class="card-link" onclick="irParaAba('alertas'); return false;">
                   Ver todos os alertas →
@@ -219,20 +224,24 @@
                     <strong class="blue-text" id="sys-uptime">00h 00m 00s</strong>
                   </div>
                   <div class="sys-row">
-                    <span>Última atualização:</span>
-                    <strong class="blue-text" id="sys-last-update">Agora</strong>
+                    <span>Última leitura:</span>
+                    <strong class="blue-text" id="sys-last-update">--:--:--</strong>
                   </div>
                   <div class="sys-row">
                     <span>Setpoints (atenção / crítico):</span>
-                    <strong id="sys-setpoints-label">45°C / 65°C</strong>
+                    <strong id="sys-setpoints-label">28°C / 31°C</strong>
+                  </div>
+                  <div class="sys-row">
+                    <span>Umidade (DHT11):</span>
+                    <strong id="sys-umidade">-- %</strong>
                   </div>
                   <div class="sys-row">
                     <span>Versão do sistema:</span>
                     <strong>1.0.0 (TCC SENAI)</strong>
                   </div>
                   <div class="sys-row">
-                    <span>Conexão IIoT:</span>
-                    <strong class="green-text" id="sys-conn-status">Estável (Nuvem)</strong>
+                    <span>Modo de operação:</span>
+                    <strong class="yellow-text">Demonstração</strong>
                   </div>
                 </div>
               </div>
@@ -240,14 +249,229 @@
 
             <section class="card test-bar">
               <div class="test-info">
-                <strong>Modo Teste Rápido (Local):</strong>
-                <span>Simule valores diretamente na tela sem precisar alterar no Firebase</span>
+                <strong>Modo Demonstração:</strong>
+                <span>Escolha um valor rápido ou abra o Simulador para digitar a temperatura e a umidade</span>
               </div>
               <div class="test-buttons">
-                <button class="btn-test green" onclick="receberDadosSensor(28.5)">Normal (28.5°C)</button>
-                <button class="btn-test yellow" onclick="receberDadosSensor(48.6)">Atenção (48.6°C)</button>
-                <button class="btn-test red" onclick="receberDadosSensor(68.2)">Crítico (68.2°C)</button>
+                <button class="btn-test green" data-preset="normal" onclick="aplicarPreset('normal')">Normal</button>
+                <button class="btn-test yellow" data-preset="atencao" onclick="aplicarPreset('atencao')">Atenção</button>
+                <button class="btn-test red" data-preset="critico" onclick="aplicarPreset('critico')">Crítico</button>
+                <button class="btn-action blue" onclick="irParaAba('simulador')">
+                  <i data-lucide="sliders-horizontal"></i> Abrir Simulador
+                </button>
               </div>
+            </section>
+          </div>
+
+          <!-- ===================== ABA: SIMULADOR ===================== -->
+          <div class="tab-section" id="tab-simulador">
+            <section class="sim-grid">
+
+              <!-- PAINEL DE CONTROLE -->
+              <div class="card">
+                <div class="card-header">
+                  <h3>PAINEL DE CONTROLE (DHT11 SIMULADO)</h3>
+                </div>
+
+                <span class="card-label">MODO DE OPERAÇÃO</span>
+                <div class="seg-btns">
+                  <button class="seg-btn active" id="btn-modo-manual" onclick="definirModo('manual')">Manual</button>
+                  <button class="seg-btn" id="btn-modo-auto" onclick="definirModo('auto')">Automático</button>
+                </div>
+
+                <div class="form-group">
+                  <label for="sim-temp-num">Temperatura (°C)</label>
+                  <div class="slider-row">
+                    <input type="range" id="sim-temp-range" min="15" max="45" step="0.1" value="25" />
+                    <input type="number" class="input-dark input-num" id="sim-temp-num" min="0" max="50" step="0.1" value="25.0" />
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="sim-umid-num">Umidade relativa (%)</label>
+                  <div class="slider-row">
+                    <input type="range" id="sim-umid-range" min="20" max="90" step="1" value="60" />
+                    <input type="number" class="input-dark input-num" id="sim-umid-num" min="20" max="90" step="1" value="60" />
+                  </div>
+                </div>
+
+                <span class="card-label">VALORES RÁPIDOS</span>
+                <div class="test-buttons" style="margin-bottom:18px;">
+                  <button class="btn-test green" data-preset="normal" onclick="aplicarPreset('normal')">Normal</button>
+                  <button class="btn-test yellow" data-preset="atencao" onclick="aplicarPreset('atencao')">Atenção</button>
+                  <button class="btn-test red" data-preset="critico" onclick="aplicarPreset('critico')">Crítico</button>
+                </div>
+
+                <div class="auto-box" id="sim-auto-box" style="display:none;">
+                  <div class="header-actions">
+                    <button class="btn-action" id="btn-auto-pausa" onclick="alternarAuto()">
+                      <i data-lucide="pause"></i> Pausar
+                    </button>
+                    <select class="input-dark select-filtro" id="sim-velocidade" onchange="mudarVelocidade(this.value)">
+                      <option value="1" selected>Velocidade 1x</option>
+                      <option value="2">Velocidade 2x</option>
+                      <option value="5">Velocidade 5x</option>
+                    </select>
+                    <span class="fase-tag" id="sim-fase">Temperatura subindo</span>
+                  </div>
+                  <p class="sys-note" style="margin-top:10px;">A temperatura sobe até passar do ponto crítico, fica no pico e depois cai, repetindo o ciclo. Os valores seguem os setpoints configurados.</p>
+                </div>
+
+                <button class="btn-action" id="btn-falha" onclick="alternarFalhaSensor()">
+                  <i data-lucide="unplug"></i> Simular falha do sensor DHT11
+                </button>
+              </div>
+
+              <!-- BANCADA DO ARDUINO -->
+              <div class="card">
+                <div class="card-header">
+                  <h3>BANCADA — ARDUINO MEGA 2560</h3>
+                  <span class="pill-select">Circuito simulado</span>
+                </div>
+
+                <div class="bancada">
+                  <div class="bench-box bench-lcd">
+                    <span class="bench-label">DISPLAY LCD 16x2 (I2C 0x27)</span>
+                    <div class="lcd">
+                      <div id="lcd-l1">MOTORGUARD SENAI</div>
+                      <div id="lcd-l2">Iniciando...</div>
+                    </div>
+                  </div>
+
+                  <div class="bench-box bench-leds">
+                    <span class="bench-label">LEDS (D8 · D9 · D10)</span>
+                    <div class="leds">
+                      <div class="led-item"><span class="led verde" id="led-verde"></span><small>Verde</small></div>
+                      <div class="led-item"><span class="led amarelo" id="led-amarelo"></span><small>Amarelo</small></div>
+                      <div class="led-item"><span class="led vermelho" id="led-vermelho"></span><small>Vermelho</small></div>
+                    </div>
+                  </div>
+
+                  <div class="bench-box bench-buzzer">
+                    <span class="bench-label">BUZZER (D11)</span>
+                    <div class="buzzer" id="buzzer"><i data-lucide="volume-2"></i></div>
+                    <small id="buzzer-texto">Desligado</small>
+                  </div>
+
+                  <div class="bench-box bench-wide">
+                    <span class="bench-label">MÓDULO RELÉ (D7) — MOTOR NO NC · COOLER NO NO</span>
+                    <svg viewBox="0 0 440 160" class="rele-svg">
+                      <!-- módulo relé -->
+                      <rect x="8" y="14" width="170" height="132" rx="8" class="rele-corpo"/>
+                      <text x="20" y="36" class="svg-txt">MÓDULO RELÉ</text>
+                      <rect x="20" y="50" width="44" height="22" rx="3" class="bobina" id="bobina"/>
+                      <text x="42" y="65" text-anchor="middle" class="svg-mini">BOBINA</text>
+                      <text x="20" y="136" class="svg-mini">IN ← D7 (aciona em LOW)</text>
+
+                      <!-- terminais -->
+                      <circle cx="80" cy="96" r="5" class="terminal"/>
+                      <circle cx="168" cy="56" r="5" class="terminal"/>
+                      <circle cx="168" cy="128" r="5" class="terminal"/>
+                      <text x="70" y="116" class="svg-mini">COM</text>
+                      <text x="138" y="50" class="svg-mini">NC</text>
+                      <text x="150" y="143" class="svg-mini">NO</text>
+
+                      <!-- fios -->
+                      <line x1="168" y1="56" x2="300" y2="56" class="fio" id="fio-motor"/>
+                      <line x1="168" y1="128" x2="300" y2="128" class="fio" id="fio-cooler"/>
+
+                      <!-- braço do relé -->
+                      <line x1="80" y1="96" x2="168" y2="56" class="braco" id="rele-braco"/>
+
+                      <!-- motor -->
+                      <rect x="300" y="26" width="130" height="60" rx="8" class="no-box" id="box-motor"/>
+                      <g class="rotor" id="rotor-motor" style="transform-origin: 336px 56px;">
+                        <circle cx="336" cy="56" r="16"/>
+                        <line x1="336" y1="42" x2="336" y2="70"/>
+                        <line x1="322" y1="56" x2="350" y2="56"/>
+                      </g>
+                      <text x="364" y="52" class="svg-txt">MOTOR</text>
+                      <text x="364" y="68" class="svg-mini" id="svg-motor-estado">LIGADO</text>
+
+                      <!-- cooler -->
+                      <rect x="300" y="98" width="130" height="60" rx="8" class="no-box" id="box-cooler"/>
+                      <g class="rotor" id="rotor-cooler" style="transform-origin: 336px 128px;">
+                        <circle cx="336" cy="128" r="16"/>
+                        <line x1="336" y1="114" x2="336" y2="142"/>
+                        <line x1="322" y1="128" x2="350" y2="128"/>
+                      </g>
+                      <text x="364" y="124" class="svg-txt">COOLER</text>
+                      <text x="364" y="140" class="svg-mini" id="svg-cooler-estado">DESLIGADO</text>
+                    </svg>
+                    <small id="rele-texto">D7 = HIGH → relé em repouso</small>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- LÓGICA DE CONTROLE -->
+            <section class="card">
+              <div class="card-header">
+                <h3>LÓGICA DE CONTROLE DO ARDUINO</h3>
+              </div>
+              <table class="tabela-alertas" id="tabela-logica">
+                <thead>
+                  <tr>
+                    <th>ESTADO</th>
+                    <th>TEMPERATURA</th>
+                    <th>LED</th>
+                    <th>MOTOR</th>
+                    <th>COOLER</th>
+                    <th>BUZZER</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-estado="NORMAL">
+                    <td><span class="status-pill ok">NORMAL</span></td>
+                    <td id="logica-faixa-normal">&lt; 28 °C</td>
+                    <td>Verde</td>
+                    <td>Ligado</td>
+                    <td>Desligado</td>
+                    <td>Desligado</td>
+                  </tr>
+                  <tr data-estado="ATENCAO">
+                    <td><span class="status-pill warn">ATENÇÃO</span></td>
+                    <td id="logica-faixa-atencao">28 a 30,9 °C</td>
+                    <td>Amarelo</td>
+                    <td>Parado</td>
+                    <td>Ligado</td>
+                    <td>Desligado</td>
+                  </tr>
+                  <tr data-estado="CRITICO">
+                    <td><span class="status-pill ativo">CRÍTICO</span></td>
+                    <td id="logica-faixa-critico">≥ 31 °C</td>
+                    <td>Vermelho</td>
+                    <td>Parado</td>
+                    <td>Ligado</td>
+                    <td>Ligado (1000 Hz)</td>
+                  </tr>
+                  <tr data-estado="ERRO">
+                    <td><span class="status-pill erro">ERRO</span></td>
+                    <td>Sem leitura (DHT11)</td>
+                    <td>Mantém o último</td>
+                    <td>Ligado (sem proteção)</td>
+                    <td>Desligado</td>
+                    <td>Desligado</td>
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+
+            <!-- MONITOR SERIAL -->
+            <section class="card">
+              <div class="card-header">
+                <h3>MONITOR SERIAL (9600 baud)</h3>
+                <div class="header-actions">
+                  <button class="btn-action" onclick="reiniciarPlaca()">
+                    <i data-lucide="rotate-ccw"></i> Reiniciar placa
+                  </button>
+                  <button class="btn-action" onclick="serialLimpar()">
+                    <i data-lucide="eraser"></i> Limpar
+                  </button>
+                </div>
+              </div>
+              <div class="serial" id="serial-monitor"></div>
+              <p class="sys-note" style="margin-top:10px;">Como no Arduino, uma nova linha só aparece quando a temperatura muda 0,5 °C ou mais, ou quando o estado muda.</p>
             </section>
           </div>
 
@@ -274,8 +498,15 @@
 
             <section class="card">
               <div class="card-header">
-                <h3>ANÁLISE TÉRMICA (ÚLTIMOS 50 PONTOS)</h3>
+                <h3>ANÁLISE TÉRMICA</h3>
                 <div class="header-actions">
+                  <select class="input-dark select-filtro" onchange="mudarPeriodo('grafico', this.value)">
+                    <option value="5">Últimos 5 minutos</option>
+                    <option value="15" selected>Últimos 15 minutos</option>
+                    <option value="30">Últimos 30 minutos</option>
+                    <option value="60">Última hora</option>
+                    <option value="0">Tudo</option>
+                  </select>
                   <button class="btn-action" onclick="limparGrafico()">
                     <i data-lucide="eraser"></i> Limpar gráfico
                   </button>
@@ -314,7 +545,9 @@
                       <th>ID</th>
                       <th>DATA/HORA</th>
                       <th>TEMPERATURA</th>
+                      <th>UMIDADE</th>
                       <th>STATUS</th>
+                      <th>MOTOR</th>
                       <th>COOLER</th>
                     </tr>
                   </thead>
@@ -366,28 +599,29 @@
                 </div>
                 <div class="form-group">
                   <label for="cfg-atencao">Temperatura de Atenção (°C)</label>
-                  <input type="number" class="input-dark" id="cfg-atencao" value="45" step="0.5" min="0" max="120" />
+                  <input type="number" class="input-dark" id="cfg-atencao" value="28" step="0.5" min="0" max="60" />
                 </div>
                 <div class="form-group">
                   <label for="cfg-critica">Temperatura Crítica (°C)</label>
-                  <input type="number" class="input-dark" id="cfg-critica" value="65" step="0.5" min="0" max="120" />
+                  <input type="number" class="input-dark" id="cfg-critica" value="31" step="0.5" min="0" max="60" />
                 </div>
-                <p class="sys-note">Abaixo da temperatura de Atenção o cooler fica desligado. Acima da Crítica o resfriamento vai ao máximo.</p>
+                <p class="sys-note">Os valores padrão são os do Arduino: 28 °C (atenção) e 31 °C (crítico). Na atenção o motor para e o cooler liga. No crítico o buzzer também dispara.</p>
               </div>
 
               <div class="card">
                 <div class="card-header">
-                  <h3>COMUNICAÇÃO IIoT</h3>
+                  <h3>BUZZER</h3>
                 </div>
+                <label class="check-row">
+                  <input type="checkbox" id="cfg-som" checked onchange="definirSom(this.checked)" />
+                  Tocar o som do buzzer no computador
+                </label>
                 <div class="form-group">
-                  <label for="cfg-intervalo">Intervalo de leitura (segundos)</label>
-                  <input type="number" class="input-dark" id="cfg-intervalo" value="2" step="1" min="1" max="60" />
+                  <button class="btn-action" onclick="testarAlarme()">
+                    <i data-lucide="volume-2"></i> Testar buzzer
+                  </button>
                 </div>
-                <div class="form-group">
-                  <label>Servidor de dados</label>
-                  <input type="text" class="input-dark" value="Firebase Realtime Database" disabled />
-                </div>
-                <p class="sys-note">Define de quanto em quanto tempo o painel consulta a nuvem.</p>
+                <p class="sys-note">No estado crítico o buzzer do Arduino toca a 1000 Hz. Aqui ele aparece na bancada e também soa no alto-falante, se esta opção estiver ligada. O navegador só libera o som depois de um clique na página.</p>
               </div>
             </section>
 
@@ -397,7 +631,7 @@
                   <i data-lucide="save"></i> Salvar parâmetros
                 </button>
                 <button class="btn-action" onclick="restaurarPadrao()">
-                  <i data-lucide="rotate-ccw"></i> Restaurar padrão
+                  <i data-lucide="rotate-ccw"></i> Restaurar padrão (28 / 31 °C)
                 </button>
                 <span class="feedback-msg" id="cfg-feedback"></span>
               </div>
@@ -407,29 +641,31 @@
           <!-- ===================== ABA: SOBRE ===================== -->
           <div class="tab-section" id="tab-sobre">
             <section class="card about-card">
-              <h3>MOTORGUARD — Monitoramento Remoto IIoT</h3>
+              <h3>MOTORGUARD — Monitoramento de Temperatura de Motor</h3>
               <p class="about-desc">
-                Projeto de TCC do SENAI para monitoramento remoto da temperatura de um motor industrial.
-                Um sensor envia as leituras para a nuvem (Firebase) e este painel exibe os dados em tempo real,
-                aciona o status de atenção ou crítico, registra alertas e mantém o histórico das leituras.
+                Projeto de TCC do SENAI. Um Arduino Mega 2560 lê a temperatura do motor com um sensor DHT11 e
+                decide o que fazer: abaixo de 28 °C o motor trabalha normalmente; entre 28 °C e 31 °C o motor é
+                parado e o cooler é ligado; a partir de 31 °C o buzzer também é acionado. Este painel é uma
+                demonstração: o sensor é simulado e nenhuma conexão com a internet é usada.
               </p>
               <div class="about-grid">
                 <div class="about-box">
-                  <h4>FUNCIONALIDADES</h4>
+                  <h4>COMPONENTES</h4>
                   <ul>
-                    <li>Leitura de temperatura em tempo real</li>
-                    <li>Status do motor e controle do cooler</li>
-                    <li>Alertas com reconhecimento</li>
-                    <li>Histórico com filtro e exportação CSV</li>
+                    <li>Arduino Mega 2560</li>
+                    <li>Sensor DHT11 (pino 2)</li>
+                    <li>Display LCD 16x2 I2C (0x27)</li>
+                    <li>Módulo relé (pino 7)</li>
+                    <li>3 LEDs e 1 buzzer</li>
                   </ul>
                 </div>
                 <div class="about-box">
-                  <h4>TECNOLOGIAS</h4>
+                  <h4>PINOS</h4>
                   <ul>
-                    <li>HTML, CSS e JavaScript</li>
-                    <li>Firebase Realtime Database</li>
-                    <li>Chart.js (gráficos)</li>
-                    <li>Lucide (ícones)</li>
+                    <li>DHT11: D2</li>
+                    <li>Relé: D7 (motor no NC, cooler no NO)</li>
+                    <li>LEDs verde, amarelo, vermelho: D8, D9, D10</li>
+                    <li>Buzzer: D11</li>
                   </ul>
                 </div>
                 <div class="about-box">

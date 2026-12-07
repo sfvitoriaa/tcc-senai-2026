@@ -1,39 +1,63 @@
 lucide.createIcons();
 
 // =========================================================
-// PARÂMETROS CONFIGURÁVEIS
+// CONSTANTES (iguais às do código do Arduino)
 // =========================================================
-const PADRAO = { atencao: 45.0, critica: 65.0, intervaloSeg: 2, som: true, nuvem: true };
+const PADRAO = { atencao: 28.0, critica: 31.0 };
+let TEMP_ATENCAO = PADRAO.atencao;   // desliga o motor e liga o cooler
+let TEMP_CRITICA = PADRAO.critica;   // mantém o cooler e dispara o buzzer
+const INTERVALO_LEITURA_MS = 2000;   // delay(2000) do Arduino
 
-let TEMP_ATENCAO = PADRAO.atencao;
-let TEMP_CRITICA = PADRAO.critica;
-let intervaloMs = PADRAO.intervaloSeg * 1000;
-let somAtivo = PADRAO.som;
-let salvarNuvem = PADRAO.nuvem;
-let timerFirebase = null;
-
+let somAtivo = true;
 let segundosUptime = 0;
-let ultimoEstado = 'NORMAL';
-let estadoIconeExibido = null;
+let ultimoEstado = 'NORMAL';         // usado só para registrar os alertas
 let contadorAlertas = 0;
 let contadorLeituras = 0;
 
-const MAX_MEMORIA = 5000; // máximo de leituras mantidas na memória do navegador
-
-// Armazenamento em memória para Histórico, Estatísticas e Alertas
+const MAX_MEMORIA = 5000;            // máximo de leituras guardadas na memória
 const historicoCompleto = [];
 const listaAlertas = [];
 
 // Período exibido em cada gráfico, em minutos (0 = tudo)
-const periodoGrafico = { dash: 30, grafico: 60 };
-let corteGrafico = 0; // usado por "Limpar gráfico": só mostra pontos depois deste instante
+const periodoGrafico = { dash: 5, grafico: 15 };
+let corteGrafico = 0;                // "Limpar gráfico" só mostra pontos depois deste instante
+
+// Sensor DHT11 simulado
+const sim = {
+  modo: 'manual',                    // 'manual' ou 'auto'
+  temp: 25.0,
+  umid: 60,
+  falhaSensor: false,
+  autoRodando: true,
+  velocidade: 1,
+  fase: 'subindo',                   // subindo | pico | descendo | base
+  espera: 0
+};
+
+// Estado das saídas do Arduino
+const hw = {
+  ledVerde: false,
+  ledAmarelo: false,
+  ledVermelho: false,
+  rele: false,                       // true = relé acionado (pino em LOW): motor parado, cooler ligado
+  buzzer: false
+};
+
+// Variáveis do loop() do Arduino
+let ultimaTempArduino = -999.0;
+let ultimoStatusArduino = '';
+let placaPronta = false;
+let tokenPlaca = 0;
+let timerLeitura = null;
+let timerLeituraManual = null;
 
 const SUBTITULOS_ABAS = {
   dashboard: 'Visão geral em tempo real do motor',
+  simulador: 'Simule o sensor e veja o circuito do Arduino reagir',
   grafico: 'Análise térmica detalhada e indicadores estatísticos',
   historico: 'Base completa de leituras registradas pelo sensor',
   alertas: 'Gerenciamento e reconhecimento de alarmes industriais',
-  configuracoes: 'Ajuste de setpoints e parâmetros de comunicação IIoT',
+  configuracoes: 'Ajuste dos setpoints e do buzzer',
   sobre: 'Documentação técnica e ficha do projeto TCC SENAI'
 };
 
@@ -53,36 +77,8 @@ function girarCooler(ligado) {
   if (svg) svg.classList.toggle('girando', ligado);
 }
 
-function formatarDataHora(ts) {
-  const d = new Date(ts);
-  return `${d.toLocaleDateString('pt-BR')} - ${d.toLocaleTimeString('pt-BR')}`;
-}
-
-// Salva as preferências no navegador (sobrevivem ao fechar a página)
-const CHAVE_CFG = 'motorguard_cfg';
-
-function salvarCfgLocal() {
-  try {
-    localStorage.setItem(CHAVE_CFG, JSON.stringify({
-      atencao: TEMP_ATENCAO,
-      critica: TEMP_CRITICA,
-      intervaloSeg: intervaloMs / 1000,
-      som: somAtivo,
-      nuvem: salvarNuvem
-    }));
-  } catch (e) { /* navegador bloqueou o armazenamento: segue sem salvar */ }
-}
-
-function carregarCfgLocal() {
-  try {
-    const c = JSON.parse(localStorage.getItem(CHAVE_CFG) || 'null');
-    if (!c) return;
-    if (typeof c.atencao === 'number') TEMP_ATENCAO = c.atencao;
-    if (typeof c.critica === 'number') TEMP_CRITICA = c.critica;
-    if (typeof c.intervaloSeg === 'number') intervaloMs = c.intervaloSeg * 1000;
-    if (typeof c.som === 'boolean') somAtivo = c.som;
-    if (typeof c.nuvem === 'boolean') salvarNuvem = c.nuvem;
-  } catch (e) { /* ignora configuração corrompida */ }
+function arredondar1(v) {
+  return Math.round(v * 10) / 10;
 }
 
 // =========================================================
@@ -136,7 +132,7 @@ setInterval(atualizarRelogio, 1000);
 atualizarRelogio();
 
 // =========================================================
-// 3. GRÁFICOS COM SELETOR DE PERÍODO
+// 3. GRÁFICOS COM SELETOR DE PERÍODO E LINHAS DOS SETPOINTS
 // =========================================================
 function criarConfigGrafico(ctx) {
   const gradiente = ctx.createLinearGradient(0, 0, 0, 260);
@@ -147,26 +143,48 @@ function criarConfigGrafico(ctx) {
     type: 'line',
     data: {
       labels: [],
-      datasets: [{
-        label: 'Temperatura (°C)',
-        data: [],
-        borderColor: '#38bdf8',
-        backgroundColor: gradiente,
-        borderWidth: 2,
-        pointRadius: 3,
-        pointBackgroundColor: '#38bdf8',
-        fill: true,
-        tension: 0.35
-      }]
+      datasets: [
+        {
+          label: 'Temperatura (°C)',
+          data: [],
+          borderColor: '#38bdf8',
+          backgroundColor: gradiente,
+          borderWidth: 2,
+          pointRadius: 3,
+          pointBackgroundColor: '#38bdf8',
+          fill: true,
+          tension: 0.35
+        },
+        {
+          label: 'Atenção',
+          data: [],
+          borderColor: '#eab308',
+          borderWidth: 1.5,
+          borderDash: [6, 4],
+          pointRadius: 0,
+          fill: false
+        },
+        {
+          label: 'Crítica',
+          data: [],
+          borderColor: '#ef4444',
+          borderWidth: 1.5,
+          borderDash: [6, 4],
+          pointRadius: 0,
+          fill: false
+        }
+      ]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
-      plugins: { legend: { display: false } },
+      plugins: {
+        legend: { display: true, labels: { color: '#8b9bb4', boxWidth: 14, font: { size: 11 } } }
+      },
       scales: {
         x: { grid: { display: false }, ticks: { color: '#8b9bb4', font: { size: 11 }, maxTicksLimit: 8 } },
-        y: { min: 0, max: 90, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#8b9bb4', font: { size: 11 } } }
+        y: { suggestedMin: 15, suggestedMax: 40, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#8b9bb4', font: { size: 11 } } }
       }
     }
   });
@@ -185,15 +203,11 @@ function pontosDoPeriodo(minutos) {
 function rotuloPonto(ts, minutos) {
   const d = new Date(ts);
   const comSegundos = minutos !== 0 && minutos <= 60;
-  const hora = d.toLocaleTimeString('pt-BR', {
+  return d.toLocaleTimeString('pt-BR', {
     hour: '2-digit',
     minute: '2-digit',
     second: comSegundos ? '2-digit' : undefined
   });
-  if (minutos === 0 || minutos >= 1440) {
-    return `${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${hora}`;
-  }
-  return hora;
 }
 
 function atualizarGrafico(chart, minutos) {
@@ -206,9 +220,14 @@ function atualizarGrafico(chart, minutos) {
     pts = pts.filter((_, i) => i % passo === 0 || i === pts.length - 1);
   }
 
+  const ds = chart.data.datasets;
   chart.data.labels = pts.map(p => rotuloPonto(p.ts, minutos));
-  chart.data.datasets[0].data = pts.map(p => p.temperatura);
-  chart.data.datasets[0].pointRadius = pts.length > 60 ? 0 : 3;
+  ds[0].data = pts.map(p => p.temperatura);
+  ds[0].pointRadius = pts.length > 60 ? 0 : 3;
+  ds[1].data = pts.map(() => TEMP_ATENCAO);
+  ds[1].label = `Atenção (${TEMP_ATENCAO}°C)`;
+  ds[2].data = pts.map(() => TEMP_CRITICA);
+  ds[2].label = `Crítica (${TEMP_CRITICA}°C)`;
   chart.update();
 }
 
@@ -229,7 +248,7 @@ function limparGrafico() {
 }
 
 // =========================================================
-// 4. ALARME SONORO
+// 4. SOM DO BUZZER (1000 Hz, igual ao tone() do Arduino)
 // =========================================================
 let audioCtx = null;
 let timerAlarme = null;
@@ -259,7 +278,7 @@ function bip(inicio, duracao, frequencia) {
   osc.type = 'square';
   osc.frequency.value = frequencia;
   ganho.gain.setValueAtTime(0.0001, t0);
-  ganho.gain.exponentialRampToValueAtTime(0.15, t0 + 0.02);
+  ganho.gain.exponentialRampToValueAtTime(0.12, t0 + 0.02);
   ganho.gain.exponentialRampToValueAtTime(0.0001, t0 + duracao);
   osc.connect(ganho);
   ganho.connect(ctx.destination);
@@ -267,29 +286,18 @@ function bip(inicio, duracao, frequencia) {
   osc.stop(t0 + duracao + 0.05);
 }
 
-function tocarAlarme() {
-  if (!somAtivo) return;
-  bip(0.0, 0.25, 880);
-  bip(0.35, 0.25, 880);
-  bip(0.7, 0.25, 1100);
+function tocarBuzzer() {
+  bip(0, 0.5, 1000);
 }
 
-// O alarme continua enquanto o motor estiver crítico e houver alerta não reconhecido
-function deveAlarmar() {
-  return ultimoEstado === 'CRITICO' && listaAlertas.some(a => a.tipo === 'crit' && !a.reconhecido);
-}
-
-function iniciarAlarme() {
-  pararAlarme();
-  tocarAlarme();
-  timerAlarme = setInterval(() => {
-    if (!deveAlarmar()) pararAlarme();
-    else tocarAlarme();
-  }, 3000);
-}
-
-function pararAlarme() {
-  if (timerAlarme) {
+// Toca enquanto o buzzer do Arduino estiver ligado
+function atualizarSomBuzzer() {
+  if (hw.buzzer && somAtivo) {
+    if (!timerAlarme) {
+      tocarBuzzer();
+      timerAlarme = setInterval(tocarBuzzer, 1000);
+    }
+  } else if (timerAlarme) {
     clearInterval(timerAlarme);
     timerAlarme = null;
   }
@@ -297,24 +305,21 @@ function pararAlarme() {
 
 function testarAlarme() {
   if (!somAtivo) {
-    mostrarFeedback('Ative o som de alarme para testar.', false);
+    mostrarFeedback('Ative o som do buzzer para testar.', false);
     return;
   }
   garantirAudio();
-  tocarAlarme();
+  tocarBuzzer();
 }
 
-function definirSom(ativo, persistir = true) {
+function definirSom(ativo) {
   somAtivo = ativo;
   document.getElementById('cfg-som').checked = ativo;
   trocarIcone('btn-som', ativo ? 'volume-2' : 'volume-x');
-  document.getElementById('btn-som').title = ativo ? 'Som de alarme ligado (clique para silenciar)' : 'Som de alarme desligado (clique para ativar)';
-  document.getElementById('btn-som').classList.toggle('mudo', !ativo);
-
-  if (!ativo) pararAlarme();
-  else if (deveAlarmar() && !timerAlarme) iniciarAlarme();
-
-  if (persistir) salvarCfgLocal();
+  const btn = document.getElementById('btn-som');
+  btn.title = ativo ? 'Som do buzzer ligado (clique para silenciar)' : 'Som do buzzer desligado (clique para ativar)';
+  btn.classList.toggle('mudo', !ativo);
+  atualizarSomBuzzer();
 }
 
 function alternarSom() {
@@ -323,115 +328,237 @@ function alternarSom() {
 }
 
 // =========================================================
-// 5. PROCESSAMENTO DE LEITURAS EM TEMPO REAL
+// 5. BANCADA: LCD, MONITOR SERIAL E CIRCUITO
 // =========================================================
-// origem: 'sensor' (vem do Firebase, vai para o histórico na nuvem) ou 'teste' (botões locais)
-function receberDadosSensor(temperatura, origem = 'sensor') {
-  if (isNaN(temperatura)) return;
+function lcdEscrever(linha1, linha2) {
+  document.getElementById('lcd-l1').textContent = String(linha1).padEnd(16, ' ').slice(0, 16);
+  document.getElementById('lcd-l2').textContent = String(linha2).padEnd(16, ' ').slice(0, 16);
+}
+
+function serialPrint(texto, classe = '') {
+  const el = document.getElementById('serial-monitor');
+  const linha = document.createElement('div');
+  linha.className = `serial-linha ${classe}`;
+  linha.textContent = texto;
+  el.appendChild(linha);
+  while (el.children.length > 200) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+function serialLimpar() {
+  document.getElementById('serial-monitor').innerHTML = '';
+}
+
+// Atualiza LEDs, relé, motor, cooler e buzzer de acordo com as saídas do Arduino
+function renderizarBancada() {
+  const motorLigado = !hw.rele;
+
+  document.getElementById('led-verde').classList.toggle('on', hw.ledVerde);
+  document.getElementById('led-amarelo').classList.toggle('on', hw.ledAmarelo);
+  document.getElementById('led-vermelho').classList.toggle('on', hw.ledVermelho);
+
+  document.getElementById('rele-braco').classList.toggle('acionado', hw.rele);
+  document.getElementById('bobina').classList.toggle('acionada', hw.rele);
+  document.getElementById('fio-motor').classList.toggle('ativo', motorLigado);
+  document.getElementById('fio-cooler').classList.toggle('ativo', hw.rele);
+
+  const rotorMotor = document.getElementById('rotor-motor');
+  rotorMotor.classList.toggle('girando', motorLigado);
+  rotorMotor.classList.toggle('ligado', motorLigado);
+  const rotorCooler = document.getElementById('rotor-cooler');
+  rotorCooler.classList.toggle('girando', hw.rele);
+  rotorCooler.classList.toggle('ligado', hw.rele);
+  document.getElementById('box-motor').classList.toggle('ligado', motorLigado);
+  document.getElementById('box-cooler').classList.toggle('ligado', hw.rele);
+
+  document.getElementById('svg-motor-estado').textContent = motorLigado ? 'LIGADO' : 'PARADO';
+  document.getElementById('svg-cooler-estado').textContent = hw.rele ? 'LIGADO' : 'DESLIGADO';
+  document.getElementById('rele-texto').textContent = hw.rele
+    ? 'D7 = LOW → relé acionado: o NC abre (motor para) e o NO fecha (cooler liga)'
+    : 'D7 = HIGH → relé em repouso: o NC fica fechado (motor liga) e o NO aberto (cooler desligado)';
+
+  document.getElementById('buzzer').classList.toggle('tocando', hw.buzzer);
+  document.getElementById('buzzer-texto').textContent = hw.buzzer ? 'Ligado (1000 Hz)' : 'Desligado';
+}
+
+// Destaca a linha da tabela de lógica correspondente ao estado atual
+function renderizarLogica(estado) {
+  document.querySelectorAll('#tabela-logica tbody tr').forEach(tr => {
+    tr.classList.toggle('ativa', tr.dataset.estado === estado);
+  });
+}
+
+function atualizarLogica() {
+  const a = TEMP_ATENCAO, c = TEMP_CRITICA;
+  const fmt = v => String(v).replace('.', ',');
+  document.getElementById('logica-faixa-normal').textContent = `< ${fmt(a)} °C`;
+  document.getElementById('logica-faixa-atencao').textContent = `${fmt(a)} a < ${fmt(c)} °C`;
+  document.getElementById('logica-faixa-critico').textContent = `≥ ${fmt(c)} °C`;
+}
+
+// =========================================================
+// 6. PAINEL (DASHBOARD) E LEITURA DO SENSOR
+// =========================================================
+const VISUAL_ESTADO = {
+  NORMAL:  { texto: 'NORMAL',      cor: 'green',  txt: 'green-text',   desc: 'Motor em operação',                     icone: 'check',          sidebar: 'Em operação' },
+  ATENCAO: { texto: 'ATENÇÃO',     cor: 'yellow', txt: 'yellow-text',  desc: 'Motor parado • resfriando',             icone: 'alert-triangle', sidebar: 'Parado • resfriando' },
+  CRITICO: { texto: 'CRÍTICO',     cor: 'red',    txt: 'red-text',     desc: 'Motor parado • buzzer ligado',          icone: 'flame',          sidebar: 'Parado • alarme' },
+  ERRO:    { texto: 'ERRO SENSOR', cor: 'gray',   txt: 'neutral-text', desc: 'DHT11 sem leitura • motor sem proteção', icone: 'unplug',        sidebar: 'Sem proteção' }
+};
+
+let estadoIconeExibido = null;
+
+function posicaoPonteiro(t) {
+  const a = TEMP_ATENCAO, c = TEMP_CRITICA;
+  const lim = v => Math.min(1, Math.max(0, v));
+  if (t < a) return 3 + 22 * lim((t - (a - 10)) / 10);   // verde: normal
+  if (t < c) return 25 + 50 * lim((t - a) / (c - a));    // amarelo e laranja: atenção
+  return 75 + 20 * lim((t - c) / 5);                     // vermelho: crítico
+}
+
+function atualizarPainel(estado, temperatura, umidade) {
+  const v = VISUAL_ESTADO[estado];
+
+  document.getElementById('temp-atual').textContent = temperatura === null ? '--.-' : temperatura.toFixed(1);
+  document.getElementById('sys-umidade').textContent = umidade === null ? '-- %' : `${umidade.toFixed(0)} %`;
+
+  document.getElementById('status-icon-bg').className = `icon-circle ${v.cor}`;
+  const statusTexto = document.getElementById('status-motor-texto');
+  statusTexto.className = `kpi-status ${v.txt}`;
+  statusTexto.textContent = v.texto;
+  document.getElementById('status-motor-desc').textContent = v.desc;
+
+  const coolerLigado = hw.rele;
+  const coolerTexto = document.getElementById('cooler-texto');
+  coolerTexto.className = `kpi-status ${coolerLigado ? 'blue-text' : 'neutral-text'}`;
+  coolerTexto.textContent = coolerLigado ? 'LIGADO' : 'DESLIGADO';
+  document.getElementById('cooler-desc').textContent = coolerLigado
+    ? (estado === 'CRITICO' ? 'Resfriamento + buzzer' : 'Resfriamento ativo')
+    : 'Sistema em repouso';
+  girarCooler(coolerLigado);
+
+  const nivelTexto = document.getElementById('nivel-texto');
+  nivelTexto.className = `nivel-titulo ${v.txt}`;
+  nivelTexto.textContent = estado === 'ERRO' ? 'SEM LEITURA' : v.texto;
+  if (temperatura !== null) {
+    document.getElementById('ponteiro-nivel').style.left = `${posicaoPonteiro(temperatura)}%`;
+  }
+
+  // Ícone do status (só recria quando o estado muda)
+  if (estadoIconeExibido !== estado) {
+    trocarIcone('status-icon-bg', v.icone);
+    estadoIconeExibido = estado;
+  }
+
+  // Card do motor na barra lateral
+  document.getElementById('sidebar-motor-status').dataset.estado = estado;
+  document.getElementById('sidebar-motor-texto').textContent = v.sidebar;
+
+  renderizarLogica(estado);
+}
+
+// Equivale a uma volta do loop() do Arduino
+function lerSensor() {
+  if (!placaPronta) return;
 
   const agora = new Date();
   const horaStr = agora.toLocaleTimeString('pt-BR');
   const dataHoraStr = `${agora.toLocaleDateString('pt-BR')} - ${horaStr}`;
-
-  document.getElementById('temp-atual').textContent = temperatura.toFixed(1);
   document.getElementById('sys-last-update').textContent = horaStr;
 
-  const statusBg = document.getElementById('status-icon-bg');
-  const statusTexto = document.getElementById('status-motor-texto');
-  const statusDesc = document.getElementById('status-motor-desc');
-  const coolerTexto = document.getElementById('cooler-texto');
-  const coolerDesc = document.getElementById('cooler-desc');
-  const nivelTexto = document.getElementById('nivel-texto');
-  const ponteiro = document.getElementById('ponteiro-nivel');
+  // ---- Falha ao ler o DHT11 ----
+  if (sim.falhaSensor) {
+    if (ultimoStatusArduino !== 'ERRO') {
+      serialPrint('[ERRO] Falha ao ler o sensor DHT11 no Pino 2!', 'erro');
+      lcdEscrever('Erro Sensor DHT', 'Verifique Pino 2');
+      ultimoStatusArduino = 'ERRO';
+      hw.rele = false;          // digitalWrite(PINO_RELE, RELE_DESLIGA)
+      hw.buzzer = false;        // noTone(PINO_BUZZER)
+      renderizarBancada();
+      atualizarSomBuzzer();
+    }
+    if (ultimoEstado !== 'ERRO') {
+      registrarAlerta('crit', 'Falha ao ler o sensor DHT11 (Pino 2)', null, dataHoraStr);
+      ultimoEstado = 'ERRO';
+    }
+    atualizarPainel('ERRO', null, null);
+    return;
+  }
 
-  const pct = Math.min(95, Math.max(5, (temperatura / 85) * 100));
-  ponteiro.style.left = `${pct}%`;
+  const temperatura = sim.temp;
+  const umidade = sim.umid;
 
   let estadoAtual;
-  let coolerEstado;
+  let statusSerial;
+  let statusLCD;
 
   if (temperatura < TEMP_ATENCAO) {
+    // NORMAL -> motor ligado (NC), cooler desligado (NO)
     estadoAtual = 'NORMAL';
-    coolerEstado = 'DESLIGADO';
-
-    statusBg.className = 'icon-circle green';
-    statusTexto.className = 'kpi-status green-text';
-    statusTexto.textContent = 'NORMAL';
-    statusDesc.textContent = 'Operação segura';
-
-    coolerTexto.className = 'kpi-status neutral-text';
-    coolerTexto.textContent = 'DESLIGADO';
-    coolerDesc.textContent = 'Sistema em repouso';
-
-    nivelTexto.className = 'nivel-titulo green-text';
-    nivelTexto.textContent = 'NORMAL';
-    ultimoEstado = 'NORMAL';
-
+    hw.ledVerde = true; hw.ledAmarelo = false; hw.ledVermelho = false;
+    hw.rele = false;
+    hw.buzzer = false;
+    statusLCD = 'NORMAL | Mot:ON ';
+    statusSerial = 'NORMAL  | Motor: LIGADO | Cooler: DESLIGADO';
   } else if (temperatura < TEMP_CRITICA) {
+    // ATENÇÃO -> motor parado, cooler ligado
     estadoAtual = 'ATENCAO';
-    coolerEstado = 'LIGADO';
-
-    statusBg.className = 'icon-circle yellow';
-    statusTexto.className = 'kpi-status yellow-text';
-    statusTexto.textContent = 'ATENÇÃO';
-    statusDesc.textContent = 'Elevação térmica';
-
-    coolerTexto.className = 'kpi-status blue-text';
-    coolerTexto.textContent = 'LIGADO';
-    coolerDesc.textContent = 'Resfriamento ativo';
-
-    nivelTexto.className = 'nivel-titulo yellow-text';
-    nivelTexto.textContent = 'ATENÇÃO';
-
-    if (ultimoEstado !== 'ATENCAO') {
-      registrarAlerta('warn', 'Temperatura em nível de atenção', temperatura, dataHoraStr);
-      ultimoEstado = 'ATENCAO';
-    }
-
+    hw.ledVerde = false; hw.ledAmarelo = true; hw.ledVermelho = false;
+    hw.rele = true;
+    hw.buzzer = false;
+    statusLCD = 'ATENCAO|Cool:ON ';
+    statusSerial = 'ATENCAO | Motor: PARADO | Cooler: LIGADO (Resfriando)';
   } else {
+    // CRÍTICO -> motor parado, cooler ligado + buzzer
     estadoAtual = 'CRITICO';
-    coolerEstado = 'LIGADO (MÁX)';
-
-    statusBg.className = 'icon-circle red';
-    statusTexto.className = 'kpi-status red-text';
-    statusTexto.textContent = 'CRÍTICO';
-    statusDesc.textContent = 'Superaquecimento!';
-
-    coolerTexto.className = 'kpi-status blue-text';
-    coolerTexto.textContent = 'LIGADO';
-    coolerDesc.textContent = 'Resfriamento máximo';
-
-    nivelTexto.className = 'nivel-titulo red-text';
-    nivelTexto.textContent = 'CRÍTICO';
-
-    if (ultimoEstado !== 'CRITICO') {
-      registrarAlerta('crit', 'Temperatura crítica detectada', temperatura, dataHoraStr);
-      ultimoEstado = 'CRITICO';
-      iniciarAlarme();
-    }
+    hw.ledVerde = false; hw.ledAmarelo = false; hw.ledVermelho = true;
+    hw.rele = true;
+    hw.buzzer = true;
+    statusLCD = 'CRITICO|Cool:ON!';
+    statusSerial = 'CRITICO | Motor: PARADO | Cooler: LIGADO + BUZZER';
   }
 
-  // Ícone do status (só recria quando o estado muda)
-  if (estadoIconeExibido !== estadoAtual) {
-    const icones = { NORMAL: 'check', ATENCAO: 'alert-triangle', CRITICO: 'flame' };
-    trocarIcone('status-icon-bg', icones[estadoAtual]);
-    estadoIconeExibido = estadoAtual;
+  // Alertas (só quando o estado muda)
+  if (ultimoEstado === 'ERRO') {
+    registrarAlerta('info', 'Leitura do sensor restabelecida', temperatura, dataHoraStr);
   }
-  girarCooler(estadoAtual !== 'NORMAL');
+  if (estadoAtual === 'ATENCAO' && (ultimoEstado === 'NORMAL' || ultimoEstado === 'ERRO')) {
+    registrarAlerta('warn', 'Temperatura em nível de atenção: motor parado e cooler ligado', temperatura, dataHoraStr);
+  } else if (estadoAtual === 'CRITICO' && ultimoEstado !== 'CRITICO') {
+    registrarAlerta('crit', 'Temperatura crítica detectada: cooler ligado e buzzer ativo', temperatura, dataHoraStr);
+  } else if (estadoAtual === 'NORMAL' && (ultimoEstado === 'ATENCAO' || ultimoEstado === 'CRITICO')) {
+    registrarAlerta('info', 'Temperatura normalizada: motor religado', temperatura, dataHoraStr);
+  }
+  ultimoEstado = estadoAtual;
 
-  // Salva no Histórico Completo
+  renderizarBancada();
+  atualizarSomBuzzer();
+
+  // O Arduino só atualiza o LCD e o monitor serial quando a temperatura muda 0,5 °C ou o estado muda
+  if (Math.abs(temperatura - ultimaTempArduino) >= 0.5 || statusSerial !== ultimoStatusArduino) {
+    lcdEscrever(`Temp: ${temperatura.toFixed(1)}°C`, statusLCD);
+    serialPrint(`Temp: ${temperatura.toFixed(1)} °C | Umid: ${umidade.toFixed(0)}% | ${statusSerial}`, estadoAtual.toLowerCase());
+    ultimaTempArduino = temperatura;
+    ultimoStatusArduino = statusSerial;
+  }
+
+  atualizarPainel(estadoAtual, temperatura, umidade);
+
+  // Histórico
   const registro = {
     id: ++contadorLeituras,
     ts: agora.getTime(),
     dataHora: dataHoraStr,
     temperatura: temperatura,
+    umidade: umidade,
     status: estadoAtual,
-    cooler: coolerEstado
+    motor: hw.rele ? 'PARADO' : 'LIGADO',
+    cooler: hw.rele ? 'LIGADO' : 'DESLIGADO'
   };
   historicoCompleto.unshift(registro);
   if (historicoCompleto.length > MAX_MEMORIA) historicoCompleto.pop();
 
-  // Atualiza lista resumida do Dashboard
+  // Lista resumida do Dashboard
   const lista = document.getElementById('lista-leituras');
   const vazio = lista.querySelector('.vazio');
   if (vazio) vazio.remove();
@@ -443,12 +570,233 @@ function receberDadosSensor(temperatura, origem = 'sensor') {
   atualizarGraficos();
   atualizarEstatisticas();
   renderizarHistoricoCompleto();
+}
 
-  if (origem === 'sensor') salvarLeituraNuvem(registro);
+// Equivale ao setup() do Arduino (também usado em "Reiniciar placa")
+function iniciarPlaca() {
+  placaPronta = false;
+  const token = ++tokenPlaca;
+
+  serialLimpar();
+  serialPrint('====================================================', 'info');
+  serialPrint('      MOTORGUARD SENAI - SISTEMA COMPLETO ATIVO     ', 'info');
+  serialPrint('  (Atualiza apenas quando houver mudanca de estado) ', 'info');
+  serialPrint('====================================================', 'info');
+
+  hw.ledVerde = false; hw.ledAmarelo = false; hw.ledVermelho = false;
+  hw.rele = false;
+  hw.buzzer = false;
+  renderizarBancada();
+  atualizarSomBuzzer();
+
+  ultimaTempArduino = -999.0;
+  ultimoStatusArduino = '';
+  lcdEscrever('MOTORGUARD SENAI', 'Iniciando...');
+
+  setTimeout(() => {
+    if (token !== tokenPlaca) return;
+    lcdEscrever('', '');
+    placaPronta = true;
+    lerSensor();
+  }, 1500);
+}
+
+function reiniciarPlaca() {
+  iniciarPlaca();
 }
 
 // =========================================================
-// 6. ESTATÍSTICAS, HISTÓRICO E EXPORTAÇÃO CSV
+// 7. SIMULADOR (CONTROLES DO SENSOR)
+// =========================================================
+function valoresPreset() {
+  return {
+    normal: arredondar1(TEMP_ATENCAO - 3),
+    atencao: arredondar1((TEMP_ATENCAO + TEMP_CRITICA) / 2),
+    critico: arredondar1(TEMP_CRITICA + 1.5)
+  };
+}
+
+function atualizarPresets() {
+  const v = valoresPreset();
+  const nomes = { normal: 'Normal', atencao: 'Atenção', critico: 'Crítico' };
+  document.querySelectorAll('[data-preset]').forEach(btn => {
+    const chave = btn.dataset.preset;
+    btn.textContent = `${nomes[chave]} (${v[chave].toFixed(1)}°C)`;
+  });
+}
+
+function aplicarPreset(nome) {
+  sim.temp = valoresPreset()[nome];
+  if (sim.modo === 'auto') definirModo('manual');
+  sincronizarControles();
+  lerSensor();
+}
+
+function sincronizarControles() {
+  const rangeT = document.getElementById('sim-temp-range');
+  const numT = document.getElementById('sim-temp-num');
+  const rangeU = document.getElementById('sim-umid-range');
+  const numU = document.getElementById('sim-umid-num');
+  rangeT.value = sim.temp;
+  rangeU.value = sim.umid;
+  if (document.activeElement !== numT) numT.value = sim.temp.toFixed(1);
+  if (document.activeElement !== numU) numU.value = Math.round(sim.umid);
+}
+
+// Agrupa várias mudanças seguidas (arrastar o controle) em uma leitura só
+function agendarLeitura() {
+  if (timerLeituraManual) return;
+  timerLeituraManual = setTimeout(() => {
+    timerLeituraManual = null;
+    lerSensor();
+  }, 150);
+}
+
+function ligarControles() {
+  const rangeT = document.getElementById('sim-temp-range');
+  const numT = document.getElementById('sim-temp-num');
+  const rangeU = document.getElementById('sim-umid-range');
+  const numU = document.getElementById('sim-umid-num');
+
+  rangeT.addEventListener('input', () => {
+    sim.temp = parseFloat(rangeT.value);
+    numT.value = sim.temp.toFixed(1);
+    agendarLeitura();
+  });
+  numT.addEventListener('input', () => {
+    const v = parseFloat(numT.value);
+    if (isNaN(v)) return;
+    sim.temp = arredondar1(Math.min(50, Math.max(0, v)));
+    rangeT.value = sim.temp;
+    agendarLeitura();
+  });
+  rangeU.addEventListener('input', () => {
+    sim.umid = parseFloat(rangeU.value);
+    numU.value = Math.round(sim.umid);
+    agendarLeitura();
+  });
+  numU.addEventListener('input', () => {
+    const v = parseFloat(numU.value);
+    if (isNaN(v)) return;
+    sim.umid = Math.min(90, Math.max(20, v));
+    rangeU.value = sim.umid;
+    agendarLeitura();
+  });
+  // Ao sair do campo, volta a mostrar o valor já ajustado
+  numT.addEventListener('blur', sincronizarControles);
+  numU.addEventListener('blur', sincronizarControles);
+}
+
+const TEXTO_FASE = {
+  subindo: 'Temperatura subindo',
+  pico: 'Pico de temperatura',
+  descendo: 'Temperatura caindo',
+  base: 'Temperatura estável'
+};
+
+function atualizarFaseTexto() {
+  document.getElementById('sim-fase').textContent = TEXTO_FASE[sim.fase] || '';
+}
+
+function atualizarBotaoPausa() {
+  const btn = document.getElementById('btn-auto-pausa');
+  btn.innerHTML = sim.autoRodando
+    ? '<i data-lucide="pause"></i> Pausar'
+    : '<i data-lucide="play"></i> Continuar';
+  lucide.createIcons();
+}
+
+function definirModo(modo) {
+  sim.modo = modo;
+  const auto = modo === 'auto';
+
+  document.getElementById('btn-modo-manual').classList.toggle('active', !auto);
+  document.getElementById('btn-modo-auto').classList.toggle('active', auto);
+  document.getElementById('sim-auto-box').style.display = auto ? 'block' : 'none';
+  ['sim-temp-range', 'sim-temp-num', 'sim-umid-range', 'sim-umid-num'].forEach(id => {
+    document.getElementById(id).disabled = auto;
+  });
+
+  if (auto) {
+    sim.autoRodando = true;
+    sim.fase = sim.temp >= TEMP_CRITICA + 2.5 ? 'pico' : 'subindo';
+    sim.espera = 4;
+    atualizarBotaoPausa();
+    atualizarFaseTexto();
+  }
+
+  reiniciarTimerLeitura();
+  sincronizarControles();
+}
+
+function alternarAuto() {
+  sim.autoRodando = !sim.autoRodando;
+  atualizarBotaoPausa();
+}
+
+function mudarVelocidade(valor) {
+  sim.velocidade = parseInt(valor, 10) || 1;
+  reiniciarTimerLeitura();
+}
+
+// Ciclo automático: sobe até passar do crítico, fica no pico, cai até o normal e repete
+function avancarAuto() {
+  const minimo = TEMP_ATENCAO - 4;
+  const pico = TEMP_CRITICA + 2.5;
+  const ruido = () => (Math.random() - 0.5) * 0.1;
+
+  if (sim.fase === 'subindo') {
+    sim.temp += 0.35 + ruido();
+    if (sim.temp >= pico) {
+      sim.temp = pico;
+      sim.fase = 'pico';
+      sim.espera = 4;
+    }
+  } else if (sim.fase === 'pico') {
+    sim.espera--;
+    if (sim.espera <= 0) sim.fase = 'descendo';
+  } else if (sim.fase === 'descendo') {
+    sim.temp -= 0.45 + ruido();
+    if (sim.temp <= minimo) {
+      sim.temp = minimo;
+      sim.fase = 'base';
+      sim.espera = 3;
+    }
+  } else {
+    sim.espera--;
+    if (sim.espera <= 0) sim.fase = 'subindo';
+  }
+
+  sim.temp = arredondar1(sim.temp);
+  sim.umid = Math.min(75, Math.max(45, sim.umid + Math.round((Math.random() - 0.5) * 3)));
+  atualizarFaseTexto();
+  sincronizarControles();
+}
+
+function alternarFalhaSensor() {
+  sim.falhaSensor = !sim.falhaSensor;
+  const btn = document.getElementById('btn-falha');
+  btn.classList.toggle('ativa', sim.falhaSensor);
+  btn.innerHTML = sim.falhaSensor
+    ? '<i data-lucide="plug"></i> Restaurar sensor DHT11'
+    : '<i data-lucide="unplug"></i> Simular falha do sensor DHT11';
+  lucide.createIcons();
+  lerSensor();
+}
+
+function tickLeitura() {
+  if (sim.modo === 'auto' && sim.autoRodando) avancarAuto();
+  lerSensor();
+}
+
+function reiniciarTimerLeitura() {
+  clearInterval(timerLeitura);
+  const ms = sim.modo === 'auto' ? INTERVALO_LEITURA_MS / sim.velocidade : INTERVALO_LEITURA_MS;
+  timerLeitura = setInterval(tickLeitura, ms);
+}
+
+// =========================================================
+// 8. ESTATÍSTICAS, HISTÓRICO E EXPORTAÇÃO CSV
 // =========================================================
 function atualizarEstatisticas() {
   if (historicoCompleto.length === 0) {
@@ -477,7 +825,7 @@ function renderizarHistoricoCompleto() {
   const filtrados = historicoCompleto.filter(item => filtro === 'TODOS' || item.status === filtro);
 
   if (filtrados.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="5" class="tabela-vazia">Nenhuma leitura encontrada.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="tabela-vazia">Nenhuma leitura encontrada.</td></tr>';
     return;
   }
 
@@ -489,48 +837,34 @@ function renderizarHistoricoCompleto() {
       <td>#${reg.id}</td>
       <td>${reg.dataHora}</td>
       <td><strong>${reg.temperatura.toFixed(1)} °C</strong></td>
+      <td>${reg.umidade.toFixed(0)} %</td>
       <td><span class="status-pill ${classePill}">${rotulo}</span></td>
+      <td>${reg.motor}</td>
       <td>${reg.cooler}</td>
     `;
     tbody.appendChild(tr);
   });
 }
 
-async function limparHistorico() {
+function limparHistorico() {
   if (historicoCompleto.length === 0) return;
-  if (!confirm('Deseja apagar todas as leituras do histórico desta tela?')) return;
+  if (!confirm('Deseja apagar todas as leituras do histórico?')) return;
 
   historicoCompleto.length = 0;
   contadorLeituras = 0;
   corteGrafico = 0;
-  ultimaGravacao = { temp: null, ts: 0 };
 
-  const lista = document.getElementById('lista-leituras');
-  lista.innerHTML = '<li class="vazio">Aguardando leituras...</li>';
-
+  document.getElementById('lista-leituras').innerHTML = '<li class="vazio">Aguardando leituras...</li>';
   atualizarEstatisticas();
   renderizarHistoricoCompleto();
   atualizarGraficos();
-
-  // Pergunta separado para não apagar o histórico da nuvem sem querer
-  if (salvarNuvem && confirm('Apagar também o histórico salvo na nuvem (Firebase)?\n\nOK = apaga na nuvem também\nCancelar = mantém na nuvem (volta a aparecer ao reabrir o site)')) {
-    try {
-      const resposta = await fetch(FIREBASE_HIST, { method: 'DELETE' });
-      if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
-      statusNuvem('Ativo', 'green-text');
-    } catch (erro) {
-      console.error('Erro ao apagar histórico na nuvem:', erro);
-      statusNuvem('Erro ao apagar', 'red-text');
-      alert('O histórico local foi apagado, mas não foi possível apagar na nuvem. Verifique as regras do Firebase.');
-    }
-  }
 }
 
 function exportarCSV() {
   if (historicoCompleto.length === 0) return alert('Ainda não há leituras para exportar.');
-  let csv = '\uFEFFID;Data_Hora;Temperatura_C;Status;Cooler\n';
+  let csv = '\uFEFFID;Data_Hora;Temperatura_C;Umidade_%;Status;Motor;Cooler\n';
   historicoCompleto.forEach(r => {
-    csv += `${r.id};${r.dataHora};${r.temperatura.toFixed(1).replace('.', ',')};${r.status};${r.cooler}\n`;
+    csv += `${r.id};${r.dataHora};${r.temperatura.toFixed(1).replace('.', ',')};${r.umidade.toFixed(0)};${r.status};${r.motor};${r.cooler}\n`;
   });
 
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -544,7 +878,7 @@ function exportarCSV() {
 }
 
 // =========================================================
-// 7. GESTÃO DE ALERTAS
+// 9. GESTÃO DE ALERTAS
 // =========================================================
 function registrarAlerta(tipo, mensagem, temp, dataHora) {
   listaAlertas.unshift({
@@ -553,7 +887,7 @@ function registrarAlerta(tipo, mensagem, temp, dataHora) {
     mensagem,
     temperatura: temp,
     dataHora,
-    reconhecido: false
+    reconhecido: tipo === 'info'   // avisos informativos não precisam ser reconhecidos
   });
   renderizarAlertas();
 }
@@ -573,7 +907,6 @@ function limparAlertas() {
   if (listaAlertas.length === 0) return;
   if (!confirm('Deseja apagar todos os alertas da lista?')) return;
   listaAlertas.length = 0;
-  ultimoEstado = 'NORMAL';
   renderizarAlertas();
 }
 
@@ -582,9 +915,6 @@ function renderizarAlertas() {
   const tbodyFull = document.getElementById('tabela-alertas-completa');
   const badge = document.getElementById('badge-alertas');
 
-  // Reconhecer o alerta crítico silencia o alarme
-  if (!deveAlarmar()) pararAlarme();
-
   const ativos = listaAlertas.filter(a => !a.reconhecido).length;
   if (ativos > 0) {
     badge.style.display = 'inline-block';
@@ -592,6 +922,10 @@ function renderizarAlertas() {
   } else {
     badge.style.display = 'none';
   }
+
+  const simbolo = a => (a.tipo === 'info' ? 'i' : '▲');
+  const tempTexto = a => (a.temperatura === null ? '--' : `${a.temperatura.toFixed(1)} °C`);
+  const pillClasse = a => (a.tipo === 'info' || a.reconhecido ? 'ok' : (a.tipo === 'crit' ? 'ativo' : 'warn'));
 
   // Tabela resumida do Dashboard
   if (listaAlertas.length === 0) {
@@ -605,14 +939,14 @@ function renderizarAlertas() {
   } else {
     tbodyDash.innerHTML = '';
     listaAlertas.slice(0, 4).forEach(a => {
-      const classePill = a.reconhecido ? 'ok' : (a.tipo === 'crit' ? 'ativo' : 'warn');
-      const textoStatus = a.reconhecido ? 'Resolvido' : 'Ativo';
+      const textoStatus = a.tipo === 'info' ? 'Informativo' : (a.reconhecido ? 'Resolvido' : 'Ativo');
+      const sufixo = a.temperatura === null ? '' : ` (${a.temperatura.toFixed(1)}°C)`;
       tbodyDash.innerHTML += `
         <tr>
-          <td><span class="alerta-badge ${a.tipo}">▲</span></td>
-          <td>${a.mensagem} (${a.temperatura.toFixed(1)}°C)</td>
+          <td><span class="alerta-badge ${a.tipo}">${simbolo(a)}</span></td>
+          <td>${a.mensagem}${sufixo}</td>
           <td>${a.dataHora}</td>
-          <td><span class="status-pill ${classePill}">${textoStatus}</span></td>
+          <td><span class="status-pill ${pillClasse(a)}">${textoStatus}</span></td>
         </tr>
       `;
     });
@@ -626,19 +960,19 @@ function renderizarAlertas() {
 
   tbodyFull.innerHTML = '';
   listaAlertas.forEach(a => {
-    const classePill = a.reconhecido ? 'ok' : (a.tipo === 'crit' ? 'ativo' : 'warn');
-    const textoStatus = a.reconhecido ? 'Reconhecido' : 'Pendente';
-    const botaoAcao = a.reconhecido
-      ? '<span class="neutral-text">Concluído</span>'
-      : `<button class="btn-mini" onclick="reconhecerAlerta(${a.id})">Reconhecer</button>`;
+    const textoStatus = a.tipo === 'info' ? 'Informativo' : (a.reconhecido ? 'Reconhecido' : 'Pendente');
+    let botaoAcao;
+    if (a.tipo === 'info') botaoAcao = '<span class="neutral-text">—</span>';
+    else if (a.reconhecido) botaoAcao = '<span class="neutral-text">Concluído</span>';
+    else botaoAcao = `<button class="btn-mini" onclick="reconhecerAlerta(${a.id})">Reconhecer</button>`;
 
     tbodyFull.innerHTML += `
       <tr>
-        <td><span class="alerta-badge ${a.tipo}">▲</span></td>
+        <td><span class="alerta-badge ${a.tipo}">${simbolo(a)}</span></td>
         <td>${a.mensagem}</td>
-        <td><strong>${a.temperatura.toFixed(1)} °C</strong></td>
+        <td><strong>${tempTexto(a)}</strong></td>
         <td>${a.dataHora}</td>
-        <td><span class="status-pill ${classePill}">${textoStatus}</span></td>
+        <td><span class="status-pill ${pillClasse(a)}">${textoStatus}</span></td>
         <td>${botaoAcao}</td>
       </tr>
     `;
@@ -646,7 +980,7 @@ function renderizarAlertas() {
 }
 
 // =========================================================
-// 8. CONFIGURAÇÕES DO SISTEMA
+// 10. CONFIGURAÇÕES
 // =========================================================
 function mostrarFeedback(texto, ok = true) {
   const feedback = document.getElementById('cfg-feedback');
@@ -662,185 +996,46 @@ function atualizarRotuloSetpoints() {
 function salvarConfiguracoes() {
   const novaAtencao = parseFloat(document.getElementById('cfg-atencao').value);
   const novaCritica = parseFloat(document.getElementById('cfg-critica').value);
-  const novoIntervalo = parseInt(document.getElementById('cfg-intervalo').value, 10);
 
-  if (isNaN(novaAtencao) || isNaN(novaCritica) || isNaN(novoIntervalo)) {
-    mostrarFeedback('Preencha todos os campos com números válidos.', false);
+  if (isNaN(novaAtencao) || isNaN(novaCritica)) {
+    mostrarFeedback('Preencha os dois campos com números válidos.', false);
     return;
   }
   if (novaAtencao >= novaCritica) {
     mostrarFeedback('A temperatura de Atenção deve ser menor que a Crítica.', false);
     return;
   }
-  if (novoIntervalo < 1 || novoIntervalo > 60) {
-    mostrarFeedback('O intervalo deve ficar entre 1 e 60 segundos.', false);
+  if (novaAtencao < 0 || novaCritica > 60) {
+    mostrarFeedback('Use valores entre 0 e 60 °C.', false);
     return;
   }
 
   TEMP_ATENCAO = novaAtencao;
   TEMP_CRITICA = novaCritica;
-  intervaloMs = novoIntervalo * 1000;
 
   atualizarRotuloSetpoints();
-  salvarCfgLocal();
-
-  clearInterval(timerFirebase);
-  timerFirebase = setInterval(buscarDadosFirebase, intervaloMs);
-
+  atualizarLogica();
+  atualizarPresets();
   mostrarFeedback('Parâmetros aplicados com sucesso!');
+  lerSensor();
 }
 
 function restaurarPadrao() {
   document.getElementById('cfg-atencao').value = PADRAO.atencao;
   document.getElementById('cfg-critica').value = PADRAO.critica;
-  document.getElementById('cfg-intervalo').value = PADRAO.intervaloSeg;
-  definirSom(PADRAO.som, false);
-  definirSalvarNuvem(PADRAO.nuvem, false);
   salvarConfiguracoes();
 }
 
-// Preenche a tela com as preferências carregadas do navegador
-function aplicarCfgNaTela() {
-  document.getElementById('cfg-atencao').value = TEMP_ATENCAO;
-  document.getElementById('cfg-critica').value = TEMP_CRITICA;
-  document.getElementById('cfg-intervalo').value = intervaloMs / 1000;
-  atualizarRotuloSetpoints();
-  definirSom(somAtivo, false);
-  definirSalvarNuvem(salvarNuvem, false);
-}
-
 // =========================================================
-// 9. FIREBASE: LEITURA ATUAL + HISTÓRICO NA NUVEM
+// 11. INICIALIZAÇÃO
 // =========================================================
-const FIREBASE_BASE = "https://motorguard-senai-default-rtdb.firebaseio.com";
-const FIREBASE_URL = `${FIREBASE_BASE}/leitura.json`;      // leitura em tempo real (enviada pelo sensor)
-const FIREBASE_HIST = `${FIREBASE_BASE}/historico.json`;   // histórico gravado por este painel
-const MAX_CARGA_NUVEM = 500;                               // quantas leituras recentes carregar ao abrir o site
-
-let ultimaGravacao = { temp: null, ts: 0 };
-
-function statusNuvem(texto, classe) {
-  const el = document.getElementById('sys-nuvem-status');
-  el.textContent = texto;
-  el.className = classe;
-}
-
-function definirSalvarNuvem(ativo, persistir = true) {
-  salvarNuvem = ativo;
-  document.getElementById('cfg-nuvem').checked = ativo;
-  if (!ativo) statusNuvem('Desativado', 'neutral-text');
-  else statusNuvem('Aguardando...', 'neutral-text');
-  if (persistir) salvarCfgLocal();
-}
-
-function definirConexao(online) {
-  const topbar = document.getElementById('topbar-conn');
-  const dot = document.getElementById('sidebar-dot');
-  const sysConn = document.getElementById('sys-conn-status');
-
-  topbar.classList.toggle('offline', !online);
-  dot.classList.toggle('offline', !online);
-  document.getElementById('topbar-conn-text').textContent = online ? 'Conectado' : 'Desconectado';
-  document.getElementById('sidebar-conn-text').textContent = online ? 'Online' : 'Offline';
-  document.getElementById('sidebar-conn-text').parentElement.classList.toggle('offline', !online);
-  sysConn.textContent = online ? 'Estável (Nuvem)' : 'Reconectando...';
-  sysConn.className = online ? 'green-text' : 'red-text';
-  trocarIcone('topbar-conn-icon', online ? 'wifi' : 'wifi-off');
-}
-
-async function buscarDadosFirebase() {
-  try {
-    const resposta = await fetch(FIREBASE_URL);
-    if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
-    const dados = await resposta.json();
-
-    if (dados && dados.temperatura !== undefined) {
-      receberDadosSensor(parseFloat(dados.temperatura), 'sensor');
-      definirConexao(true);
-    }
-  } catch (erro) {
-    console.error("Erro ao ler Firebase:", erro);
-    definirConexao(false);
-  }
-}
-
-// Grava a leitura no histórico da nuvem (ignora repetições do mesmo valor em menos de 10 s)
-async function salvarLeituraNuvem(reg) {
-  if (!salvarNuvem) return;
-  if (ultimaGravacao.temp === reg.temperatura && reg.ts - ultimaGravacao.ts < 10000) return;
-  ultimaGravacao = { temp: reg.temperatura, ts: reg.ts };
-
-  try {
-    const resposta = await fetch(FIREBASE_HIST, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ts: reg.ts,
-        temperatura: reg.temperatura,
-        status: reg.status,
-        cooler: reg.cooler
-      })
-    });
-    if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
-    statusNuvem('Ativo', 'green-text');
-  } catch (erro) {
-    console.error('Erro ao salvar histórico na nuvem:', erro);
-    statusNuvem('Erro ao salvar', 'red-text');
-  }
-}
-
-// Ao abrir o site, recupera as últimas leituras gravadas
-async function carregarHistoricoNuvem() {
-  if (!salvarNuvem) return;
-  try {
-    const url = `${FIREBASE_HIST}?orderBy=${encodeURIComponent('"$key"')}&limitToLast=${MAX_CARGA_NUVEM}`;
-    const resposta = await fetch(url);
-    if (!resposta.ok) throw new Error(`HTTP ${resposta.status}`);
-    const dados = await resposta.json();
-
-    statusNuvem('Ativo', 'green-text');
-    if (!dados) return;
-
-    // As chaves do Firebase (push) já são cronológicas
-    const registros = Object.keys(dados).sort()
-      .map(k => dados[k])
-      .filter(d => d && d.ts && !isNaN(parseFloat(d.temperatura)));
-
-    registros.forEach(d => {
-      historicoCompleto.unshift({
-        id: ++contadorLeituras,
-        ts: d.ts,
-        dataHora: formatarDataHora(d.ts),
-        temperatura: parseFloat(d.temperatura),
-        status: d.status || 'NORMAL',
-        cooler: d.cooler || '--'
-      });
-    });
-
-    if (registros.length > 0) {
-      const ultimo = registros[registros.length - 1];
-      ultimaGravacao = { temp: parseFloat(ultimo.temperatura), ts: ultimo.ts };
-    }
-
-    atualizarEstatisticas();
-    renderizarHistoricoCompleto();
-    atualizarGraficos();
-  } catch (erro) {
-    console.error('Erro ao carregar histórico da nuvem:', erro);
-    statusNuvem('Erro ao carregar', 'red-text');
-  }
-}
-
-// =========================================================
-// 10. INICIALIZAÇÃO
-// =========================================================
-carregarCfgLocal();
-aplicarCfgNaTela();
+ligarControles();
+atualizarRotuloSetpoints();
+atualizarLogica();
+atualizarPresets();
+sincronizarControles();
 renderizarAlertas();
 renderizarHistoricoCompleto();
-
-(async function iniciar() {
-  await carregarHistoricoNuvem();
-  buscarDadosFirebase();
-  if (!timerFirebase) timerFirebase = setInterval(buscarDadosFirebase, intervaloMs);
-})();
+definirSom(true);
+iniciarPlaca();
+reiniciarTimerLeitura();
